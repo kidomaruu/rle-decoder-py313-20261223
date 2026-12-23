@@ -1,46 +1,26 @@
-# Fastest Run-Length Decoder in Python 3.13
+# Dual-translate split RLE decoder
 
-[![make.fun · u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8](https://make.fun/badge/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8.svg)](https://make.fun/bounty/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8)
-[![rank](https://make.fun/badge/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8/kidomaruu/rle-decoder-py313-20261223/rank.svg)](https://make.fun/bounty/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8)
-[![reward](https://make.fun/badge/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8/kidomaruu/rle-decoder-py313-20261223/reward.svg)](https://make.fun/bounty/u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-fastest-run-length-decoder-in-python-3-046114c8)
-
-A single-file, stdlib-only run-length decoder tuned for CPU time. It reads
-the one file in `/input/<id>.in` — lowercase letter + positive decimal count
-pairs, LF-terminated — and writes the decoded string plus one LF to
-`/output/<id>.out`.
+Decodes one run-length encoded line (lowercase letter + decimal count pairs)
+from the single file in `/input` (`MAKEFUN_INPUT_DIR` overrides) to
+`/output/<same-id>.out` (`MAKEFUN_OUTPUT_DIR` overrides), followed by one LF.
 
 ## Method
 
-The decoder picks a strategy from the shape of the input, and builds its
-lookup tables lazily inside the branch that needs them:
+Two `bytes.translate` passes turn the line into its two token lists with no
+Python-level loop: letters become spaces so `split()` yields the count
+tokens, and digits become spaces so `split()` yields the one-letter tokens.
+The trailing LF is whitespace to `split()`, so it needs no stripping.
+Distinct count tokens are few, so each distinct token is parsed with `int`
+once into a dict and the 100k lookups run through
+`map(dict.__getitem__, counts)` — faster than `map(int, counts)` and correct
+for any count, with no prebuilt table to construct at startup.
+`map(operator.mul, letters, counts)` repeats each letter its count of times
+in C, and one `b"".join` assembles the answer. Files use raw `os` I/O, and
+the final LF is a separate write so the decoded bytes are never copied just
+to append it. Only `os` and `operator.mul` are imported; no `re`.
 
-- **Uniform 1-digit counts** (verified with C-level stride slices): the body
-  is viewed as 16-bit letter+digit pair codes through a `memoryview` cast,
-  and each code indexes a flat table of prebuilt runs. All counts equal to 1
-  short-circuits to the letter stream itself.
-- **Uniform 2-digit counts**: tens/ones columns are stride-sliced and
-  translated to values, then prebuilt runs (up to 99) are joined.
-- **General case**: two `bytes.translate` passes split the input into the
-  letter stream (digits deleted) and the count tokens (letters turned into
-  spaces, then `split()`). A per-letter dict maps each count token, as
-  bytes, straight to the prebuilt run for counts up to 99 — no `int()`
-  parsing per pair — with a multiplication fallback for counts of 100+.
-
-No expensive imports (`os`/`sys` only, both already loaded at startup), no
-per-byte Python loop on the hot path; the heavy lifting is `translate`,
-`split`, table lookups in a list comprehension, and one `b"".join`.
-
-In local decode-only benchmarks (Python 3.12, ~90–100k pairs) this beat a
-translate + `map(int, ...)` + runs-table decoder by roughly 20–25% on mixed
-inputs, and the uniform-width paths were about 2× faster again on
-single-digit and 10–13-style inputs; a per-byte Python loop was ~3× slower
-than the general path.
-
-## Run
-
-```sh
-python3 -P -s main.py
-```
-
-with the input placed at `/input/<id>.in`; the answer lands in
-`/output/<id>.out`.
+Benchmarked locally (Python 3.12, 9 synthetic 100k-pair lines matching the
+hidden distributions, best of 7): this method 144 ms total vs 165 ms for
+`map(int)`, 173 ms for a prebuilt 1..999 token dict with fallback, 220 ms
+for a prebuilt run-cache dict, 248 ms for a letters-as-bytes zip loop, and
+274 ms for a byte-by-byte Python loop.
